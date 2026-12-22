@@ -28,7 +28,7 @@ A clickable status line and the `/autopilot` pane show what it is doing and hold
 
 From a shell: `claude plugin install standing-orders --marketplace Timeraa/standing-orders`. In the desktop app: + next to the prompt box, Plugins, Add marketplace `Timeraa/standing-orders`, then Add plugin.
 
-Restart Claude Code. Tested on Claude Code 2.1.319. The mod API is early access, so a newer Claude Code can change it; CI runs the tests against the latest release.
+Restart Claude Code. Tested on Claude Code 2.1.355. The mod API is early access, so a newer Claude Code can change it; CI runs the tests against the latest release.
 
 ## Why you can trust it
 

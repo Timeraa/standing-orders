@@ -79,12 +79,13 @@ const ctx = {
   agentBase: new Map<string, string>(),
   /** The audit's arm for the turn being run: held turns run at the session's own effort. */
   arm: undefined as 'auto' | 'held' | undefined,
-  /** The effort and end time of the chat's previous request: did this one change effort while the cache was warm? */
+  /** The effort, model and end time of the chat's previous request: did this one change effort while the cache was warm? */
   prevEffort: undefined as string | undefined,
+  prevModel: '',
   prevAt: 0,
 }
 // This session's slice of the stats, saved under its own store key so two sessions never overwrite each other.
-const stat = { mine: EMPTY as Ledger, key: '' }
+const stat = { mine: EMPTY as Ledger, key: '', at: 0 }
 const STATS_ARCHIVE = 'stats:archive'
 const DAY_MS = 86_400_000
 
@@ -114,6 +115,9 @@ async function bump($: EngineInterface, f: (l: Ledger, date: string) => Ledger) 
   try {
     const at = await $.clock.now()
     const date = dayKey(at)
+    // Idle this long, another session may have folded this slice into the archive: go on in a new one, or it would count twice.
+    if (stat.key && at - stat.at > DAY_MS) Object.assign(stat, { mine: EMPTY, key: `stats:${at}` })
+    stat.at = at
     stat.mine = f(stat.mine, date)
     await update($, statsLedger, l => f(l, date))
     if (stat.key) void $.store.set(stat.key, { at, ledger: stat.mine }).catch(() => {})
@@ -126,8 +130,7 @@ type StatRec = { at: number; ledger: Ledger }
 async function loadStats($: EngineInterface, now: number) {
   try {
     const today = dayKey(now)
-    stat.key = `stats:${now}`
-    stat.mine = EMPTY
+    Object.assign(stat, { mine: EMPTY, key: `stats:${now}`, at: now })
     const keys = (await $.store.keys()).filter(k => k.startsWith('stats:'))
     const recs = await Promise.all(keys.map(async k => [k, (await $.store.get(k)) as StatRec | undefined] as const))
     let total = EMPTY
@@ -181,7 +184,8 @@ const pickHost = ($: EngineInterface): Host => ({
   sleep: ms => $.clock.sleep(ms),
   view: () => read($, effort),
   show: patch => update($, effort, v => ({ ...v, ...patch })),
-  contextPercent: async () => (await read($, vitals)).contextPercent,
+  // Unreadable counts as history: a pick there could move a long chat to another model.
+  hasHistory: () => $.session.messages().then(rows => rows.some(m => m.role === 'assistant'), () => true),
   note: (kind, text) => note($, kind, text),
   tally: (kind, key = '') =>
     kind === 'subagents'
@@ -307,7 +311,8 @@ async function judge($: EngineInterface, answer: string, durationMs: number) {
   const d = await decide(
     {
       verdict: v,
-      composerAt: ctx.composerAt,
+      // Another turn (a background task, a queued prompt) or another chat began meanwhile: the verdict is about the past.
+      composerAt: Math.max(ctx.composerAt, ctx.turnStartedAt),
       judgedAt,
       railed: orders.get().rail?.exec(`${v.reply ?? ''} ${asked(tail)}`)?.[0] ?? null,
       isAuto: (await read($, mode)) === 'auto',
@@ -369,6 +374,21 @@ async function tick($: EngineInterface) {
   picks.prune(agents)
 }
 
+// A chat begins: at the session's start, and at a /clear, /resume or /branch, which start `$.state` over and raise no session.start.
+async function startChat($: EngineInterface) {
+  picks.startChat()
+  const startedAt = await $.clock.now()
+  Object.assign(ctx, { composerAt: startedAt, arm: undefined, prevEffort: undefined, prevModel: '', prevAt: 0 })
+  // This project's pause, before the first prompt can pick anything. A new chat's own pause starts empty, like the mode.
+  orders.pause('session', PARTS, false)
+  orders.pause('project', PARTS, false)
+  await loadProjectPause($)
+  await reloadOrders($, true)
+  await needsYou.load(checkHost($), { cwd: ctx.cwd, now: startedAt })
+  await loadStats($, startedAt)
+  void tick($).catch(() => {})
+}
+
 // The next value in a cycle; a value outside it starts over.
 const cycleOf = <T,>(cur: T, list: readonly T[]) => list[(list.indexOf(cur) + 1) % list.length] as T
 // Only the terminal's and the desktop's tables have a Client; it is drawn on the terminal alone (see `fx`).
@@ -377,7 +397,6 @@ const clientOf = (ui: object) => (ui as { Client: any }).Client
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const r = await next(e)
-    picks.startChat()
     // Commands first: whatever fails below, /orders and /autopilot still exist.
     await $.command.register({
       name: 'orders',
@@ -387,19 +406,11 @@ export const register: Register = on => {
     await $.command.register({ name: 'crew', description: 'Old name of /autopilot' })
     orders.locate({ cwd: e.cwd, globalPath: `${(await $.env.get('HOME')) ?? ''}/.claude/standing-orders.md` })
     ctx.cwd = e.cwd
-    // This project's pause, before the first prompt can pick anything. A new session's (or /clear's) own pause starts empty, like the mode.
-    orders.pause('session', PARTS, false)
-    orders.pause('project', PARTS, false)
-    await loadProjectPause($)
-    await reloadOrders($, true)
-    const startedAt = await $.clock.now()
-    await needsYou.load(checkHost($), { cwd: e.cwd, now: startedAt })
-    await loadStats($, startedAt)
+    await startChat($)
     if (!ctx.isTicking) {
       ctx.isTicking = true
       $.clock.every(5000, () => void tick($).catch(() => {}))
     }
-    void tick($).catch(() => {})
     if (orders.consumeFirstRun()) {
       await openPane($, 'settings').catch(() => {})
     }
@@ -410,14 +421,32 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // At launch with --resume this comes ahead of session.start, which sets the chat up itself.
+  on('classic.SessionStart', { source: ['clear', 'resume', 'fork'] }, async ($, e, next) => {
+    const r = await next(e)
+    if (ctx.isTicking) await startChat($).catch(err => $.ui.log(`${NAME}: new chat not set up: ${String(err)}`))
+    return r
+  })
+
+  // The person's own /effort and /model raise command.run, never prompt.submit. Bare, each opens a menu: the next request shows what came of it.
+  on('command.run', { command: 'effort' }, async ($, e, next) => {
+    if (e.origin.kind !== 'plugin' && EFFORTS.includes(e.args.trim().toLowerCase() as Effort)) await picks.takeOver(pickHost($))
+    return next(e)
+  }).catch(($, e, next) => next(e))
+  on('command.run', { command: 'model' }, async ($, e, next) => {
+    if (e.origin.kind !== 'plugin' && e.args.trim()) picks.modelChosen()
+    return next(e)
+  })
+
   on('prompt.submit', async ($, e, next) => {
     // Only the chat's first prompt picks its model, only with no history, and never over a /model the person typed.
-    // Another command typed first (/orders pause, /autopilot) leaves the pick to the first real prompt.
-    if (e.origin.kind === 'composer' && e.turnId === undefined && (!e.command || e.command.name === 'model')) await picks.firstPrompt(pickHost($), { text: e.text, isCommand: !!e.command })
-    if (e.origin.kind === 'composer' && e.command?.name === 'effort') {
-      // The person set effort themselves: they win until /orders effort auto.
-      await picks.setAuto(pickHost($), false)
-    } else if (e.origin.kind === 'composer' && !e.command) {
+    // A command typed first (a skill) leaves the pick to the first real prompt.
+    if (e.origin.kind === 'composer' && e.turnId === undefined && !e.command) await picks.firstPrompt(pickHost($), { text: e.text })
+    if (e.origin.kind === 'composer' && e.command) {
+      // A skill typed is the person speaking too: what waited on them no longer does.
+      ctx.composerAt = await $.clock.now()
+      if (e.turnId === undefined) await update($, run, () => ({ ...IDLE, startedAt: ctx.composerAt }))
+    } else if (e.origin.kind === 'composer') {
       ctx.composerAt = await $.clock.now()
       if (e.turnId === undefined) {
         // Enter on a drafted answer continues the run; anything typed starts a new one.
@@ -464,9 +493,12 @@ export const register: Register = on => {
     const startedAt = await $.clock.now()
     // Did this request change effort from the last one while the prompt cache was still warm?
     const warm = ctx.prevAt > 0 && startedAt - ctx.prevAt < orders.get().cacheTtlMin * 60_000
-    const switched = warm && typeof ranEffort === 'string' && ctx.prevEffort !== undefined ? ranEffort !== ctx.prevEffort : undefined
+    // Another model starts with an empty cache whatever the effort, so it says nothing about it.
+    const ranModel = pick.model ?? e.model
+    const switched = warm && ranModel === ctx.prevModel && typeof ranEffort === 'string' && ctx.prevEffort !== undefined ? ranEffort !== ctx.prevEffort : undefined
     const r = yield* next({ ...e, ...pick })
     if (typeof ranEffort === 'string') ctx.prevEffort = ranEffort
+    ctx.prevModel = ranModel
     ctx.prevAt = await $.clock.now()
     void runStat($, { who: 'chat', usage: r.usage, wouldModel: e.model, ranEffort, wouldEffort: e.effort, arm: ctx.arm, switched })
     const done = await $.clock.now()
@@ -1040,7 +1072,7 @@ export const register: Register = on => {
               <Box justifyContent="space-between">
                 <Text>Up to {mine.maxAuto} answers in a row in auto mode</Text>
                 <Box gap={1}>
-                  <Button key="maxauto-dec" label="−" onPress={() => writeSetting($, { 'max-auto': String(Math.max(1, mine.maxAuto - 1)) })} />
+                  <Button key="maxauto-dec" label="−" onPress={() => writeSetting($, { 'max-auto': String(Math.max(0, mine.maxAuto - 1)) })} />
                   <Button key="maxauto-inc" label="+" onPress={() => writeSetting($, { 'max-auto': String(Math.min(50, mine.maxAuto + 1)) })} />
                 </Box>
               </Box>

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+- **Opus 5.6 and Sonnet 5.6** are what `opus` and `sonnet` now pick (nothing to change in your orders), and auto effort sets their level. Savings uses the list prices of 2026-12-22: Fable 5.2 at $8/$40, Sonnet cache reads at $0.10, and Haiku 5.5's five times higher price for a request over 100,000 prompt tokens. The first two reprice your whole history; the last counts from now on.
+- **`/clear`, `/resume` and `/branch` start a new chat** for the mod too. Claude Code tells it about them in another way than about a new session, and it did not listen: auto model picked for the first chat only, a session pause never ended, `effort: off` read as auto, and the Needs you list and the Savings history looked empty until the next start.
+- **A typed `/effort <level>` turns auto effort off at once**, also when it is the level auto had set, and stays yours after a `/clear`. A typed `/model <name>` ends the auto pick, also when it names the model the session already had.
+- Switching model no longer reads as you changing effort. Claude Code keeps a level per model, so the switch itself turned auto effort off.
+- Auto model leaves a chat with answers in it alone. A resumed chat, or one started with a skill, could be moved to another model at its next prompt.
+- A chat started on another model than the last one is your own choice, so the auto pick leaves it alone.
+- The effort no longer stays at "deciding" on a model the mod does not steer (Fable, Haiku).
+- always-ask: words that start or end with a sign or an umlaut (`.env`, `--force`, `überweisen`) match now, and so does a word in a question with a dot in it ("deploy v2.1 now?").
+- An empty setting (`always-ask:`) no longer takes the next line as its value, and `max-auto: 0` means none instead of 8.
+- An answer is no longer drafted or sent when another turn or chat began while it was being decided. Typing a skill clears a waiting question, like typing a prompt does.
+- Savings: a session left open for more than a day is not counted twice, and the cache check only compares requests of one chat on one model. The Activity tally says "models" instead of "new chats", as it counts subagents' too.
+
 ## 0.14.0
 - **Pause for a session or a project**, without touching your orders file: `/orders pause [replies|effort|model|subagents] [project]` and `/orders resume …`, plus a Pause card on the Settings tab that does the same: everything at once, or one part per scope. Before, every off switch for effort, model and subagents rewrote `~/.claude/standing-orders.md`, so it turned them off in every session and project until turned back on. A session pause ends with the session (`/clear` starts a new one); a project pause is kept per folder in the plugin store, and every open session in that folder picks it up within seconds. `/orders on`, draft, auto and the mode click also end a project pause of replies. `/orders` lists what is paused, and paused parts say so on their Settings cards.
 - A command typed as a chat's first prompt (`/autopilot`, `/orders pause model`) no longer uses up that chat's model pick; the first real prompt picks it. A `/model` typed first still steps it aside.

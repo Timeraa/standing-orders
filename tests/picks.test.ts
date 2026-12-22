@@ -7,7 +7,7 @@ import { engine, settle, step } from './support'
 
 // The module is held through its interface only, over a scripted judge model and a clock the test runs by hand.
 type Say = object | string | (() => Promise<object | string>)
-function rig(orders: string, say: (req: Ask) => Say, o: { saving?: boolean; contextPercent?: number | null } = {}) {
+function rig(orders: string, say: (req: Ask) => Say, o: { saving?: boolean; hasHistory?: boolean } = {}) {
   const t = {
     view: { level: null, why: '', isAuto: true, isJudging: false, isSaving: o.saving ?? false } as EffortView,
     asked: [] as Ask[],
@@ -32,7 +32,7 @@ function rig(orders: string, say: (req: Ask) => Say, o: { saving?: boolean; cont
     sleep: ms => new Promise(wake => t.sleeps.push({ ms, wake: () => wake(undefined) })),
     view: async () => t.view,
     show: async patch => (t.view = { ...t.view, ...patch }),
-    contextPercent: async () => (o.contextPercent === undefined ? null : o.contextPercent),
+    hasHistory: async () => o.hasHistory ?? false,
     note: async (kind, text) => void t.notes.push([kind, text]),
     tally: async (kind, key) => void t.tallies.push([kind, key]),
     toast: text => void t.toasts.push(text),
@@ -45,7 +45,7 @@ function rig(orders: string, say: (req: Ask) => Say, o: { saving?: boolean; cont
 type Rig = ReturnType<typeof rig>
 
 // A prompt is typed, then the turn's first request runs on `model` at the chat's own `effort`.
-async function turn(t: Rig, text: string, model = 'claude-opus-5-5', effort: unknown = 'medium', index = 0) {
+async function turn(t: Rig, text: string, model = 'claude-opus-5-6', effort: unknown = 'medium', index = 0) {
   await t.picks.typed(t.host, { text, isDraftSent: false })
   return t.picks.request(t.host, { index, model, effort })
 }
@@ -76,9 +76,9 @@ test('a go-ahead keeps the level and asks no judge; the level reaches later requ
   await p
   await t.picks.typed(t.host, { text: 'go ahead', isDraftSent: false })
   expect(t.view.why).toBe('kept for a follow-up')
-  expect(await t.picks.request(t.host, { index: 0, model: 'claude-opus-5-5', effort: 'high' })).toEqual({ effort: 'high' })
+  expect(await t.picks.request(t.host, { index: 0, model: 'claude-opus-5-6', effort: 'high' })).toEqual({ effort: 'high' })
   // a later request of the same turn applies the level and tallies nothing
-  expect(await t.picks.request(t.host, { index: 1, model: 'claude-opus-5-5', effort: 'high' })).toEqual({ effort: 'high' })
+  expect(await t.picks.request(t.host, { index: 1, model: 'claude-opus-5-6', effort: 'high' })).toEqual({ effort: 'high' })
 
   expect(t.asked.length).toBe(1)
   expect(t.notes.length).toBe(1)
@@ -99,7 +99,7 @@ test('a slow judge is left behind at the deadline and its late answer is dropped
 
   answer()
   await later()
-  expect(await t.picks.request(t.host, { index: 1, model: 'claude-opus-5-5', effort: 'medium' })).toEqual({})
+  expect(await t.picks.request(t.host, { index: 1, model: 'claude-opus-5-6', effort: 'medium' })).toEqual({})
   expect(t.notes).toEqual([])
   expect(t.tallies).toEqual([])
 })
@@ -118,7 +118,7 @@ test('through the mod: the deadline runs on the engine clock, and the late answe
   await settle()
   await $.turn.start({ turnId: 't1', prompt: 'x' })
   let isDone = false
-  const stepping = step($, 't1', 'claude-opus-5-5').then(() => (isDone = true))
+  const stepping = step($, 't1', 'claude-opus-5-6').then(() => (isDone = true))
   await settle()
   expect(isDone).toBe(false) // the request waits for the judge
   await seen.clock.advance(DEADLINE_MS)
@@ -127,7 +127,7 @@ test('through the mod: the deadline runs on the engine clock, and the late answe
 
   answer() // too late
   await settle()
-  await step($, 't1', 'claude-opus-5-5')
+  await step($, 't1', 'claude-opus-5-6')
   expect(seen.efforts).toEqual(['medium', 'medium'])
 })
 
@@ -176,7 +176,7 @@ test('effort off ("yours") leaves the session alone', async () => {
   await t.picks.setAuto(t.host, false)
   expect(t.view).toMatchObject({ isAuto: false, why: 'yours' })
 
-  expect(await turn(t, 'Rename a variable', 'claude-opus-5-5', 'xhigh')).toEqual({})
+  expect(await turn(t, 'Rename a variable', 'claude-opus-5-6', 'xhigh')).toEqual({})
   expect(t.asked).toEqual([])
   expect(t.view.level).toBe('xhigh') // the session's own, shown as is
   expect(t.tallies).toEqual([])
@@ -185,7 +185,7 @@ test('effort off ("yours") leaves the session alone', async () => {
   const off = rig('effort: off\n', () => ({ effort: 'low', why: 'x' }))
   await off.picks.followOrders(off.host)
   expect(off.view.isAuto).toBe(false)
-  expect(await turn(off, 'Rename a variable', 'claude-opus-5-5', 'high')).toEqual({})
+  expect(await turn(off, 'Rename a variable', 'claude-opus-5-6', 'high')).toEqual({})
   expect(off.asked).toEqual([])
   const on = rig(AUTO, () => ({}))
   await on.picks.followOrders(on.host)
@@ -207,21 +207,21 @@ test('changing effort yourself turns auto off, with a toast', async () => {
   await later()
   expect(await p).toEqual({ effort: 'low' })
   // between prompts the person picked xhigh in the effort menu
-  expect(await turn(t, 'Now rework the scheduler', 'claude-opus-5-5', 'xhigh')).toEqual({})
+  expect(await turn(t, 'Now rework the scheduler', 'claude-opus-5-6', 'xhigh')).toEqual({})
   expect(t.view).toMatchObject({ isAuto: false, isJudging: false, why: 'yours', level: 'xhigh' })
   expect(t.toasts.length).toBe(1)
   expect(t.toasts[0]).toContain('/orders effort auto')
 })
 
 test('a new chat picks its model once, from the first prompt', async () => {
-  const t = rig('model: auto\nmodels: sonnet, opus\n', () => ({ model: 'opus', why: 'hard' }), { contextPercent: 1 })
-  await t.picks.firstPrompt(t.host, { text: 'Rework the scheduler and fix the deadlock', isCommand: false })
-  await t.picks.firstPrompt(t.host, { text: 'Also rename the helper', isCommand: false }) // only the first is asked
-  const first = t.picks.request(t.host, { index: 0, model: 'claude-sonnet-5-5', effort: 'medium' })
+  const t = rig('model: auto\nmodels: sonnet, opus\n', () => ({ model: 'opus', why: 'hard' }))
+  await t.picks.firstPrompt(t.host, { text: 'Rework the scheduler and fix the deadlock' })
+  await t.picks.firstPrompt(t.host, { text: 'Also rename the helper' }) // only the first is asked
+  const first = t.picks.request(t.host, { index: 0, model: 'claude-sonnet-5-6', effort: 'medium' })
   await later()
   expect(await first).toEqual({ model: 'opus' })
   // the chat stays on the pick; the person's /model ends it
-  expect(await t.picks.request(t.host, { index: 0, model: 'claude-sonnet-5-5', effort: 'medium' })).toEqual({ model: 'opus' })
+  expect(await t.picks.request(t.host, { index: 0, model: 'claude-sonnet-5-6', effort: 'medium' })).toEqual({ model: 'opus' })
   expect(await t.picks.request(t.host, { index: 0, model: 'claude-haiku-5-5', effort: 'medium' })).toEqual({})
 
   expect(t.asked.length).toBe(1)
@@ -233,29 +233,28 @@ test('a new chat picks its model once, from the first prompt', async () => {
 })
 
 test('a new chat keeps its model when the pick is the one it has, or nothing asks', async () => {
-  const same = rig('model: auto\n', () => ({ model: 'sonnet', why: 'ordinary' }), { contextPercent: null })
-  await same.picks.firstPrompt(same.host, { text: 'Fix the flaky test in the planner', isCommand: false })
-  const p = same.picks.request(same.host, { index: 0, model: 'claude-sonnet-5-5', effort: 'medium' })
+  const same = rig('model: auto\n', () => ({ model: 'sonnet', why: 'ordinary' }))
+  await same.picks.firstPrompt(same.host, { text: 'Fix the flaky test in the planner' })
+  const p = same.picks.request(same.host, { index: 0, model: 'claude-sonnet-5-6', effort: 'medium' })
   await later()
   expect(await p).toEqual({})
   expect(same.notes).toEqual([])
 
-  const skipped = async (orders: string, p: { text: string; isCommand: boolean }, contextPercent: number | null) => {
-    const t = rig(orders, () => ({ model: 'opus', why: 'x' }), { contextPercent })
+  const skipped = async (orders: string, p: { text: string }, hasHistory = false) => {
+    const t = rig(orders, () => ({ model: 'opus', why: 'x' }), { hasHistory })
     await t.picks.firstPrompt(t.host, p)
     return t.asked.length
   }
-  expect(await skipped('model: off\n', { text: 'Rework the scheduler', isCommand: false }, null)).toBe(0)
-  expect(await skipped('model: auto\n', { text: 'Rework the scheduler', isCommand: true }, null)).toBe(0) // a /model typed
-  expect(await skipped('model: auto\n', { text: 'Rework the scheduler', isCommand: false }, 40)).toBe(0) // history
-  expect(await skipped('model: auto\n', { text: 'go ahead', isCommand: false }, null)).toBe(0)
-  expect(await skipped('model: auto\n', { text: 'Rework the scheduler', isCommand: false }, 2)).toBe(1)
+  expect(await skipped('model: off\n', { text: 'Rework the scheduler' })).toBe(0)
+  expect(await skipped('model: auto\n', { text: 'Rework the scheduler' }, true)).toBe(0) // history
+  expect(await skipped('model: auto\n', { text: 'go ahead' })).toBe(0)
+  expect(await skipped('model: auto\n', { text: 'Rework the scheduler' })).toBe(1)
 })
 
 test('a slow model judge leaves the chat on its own model', async () => {
-  const t = rig('model: auto\n', () => () => new Promise<object>(() => {}), { contextPercent: 0 })
-  await t.picks.firstPrompt(t.host, { text: 'Rework the scheduler', isCommand: false })
-  const p = t.picks.request(t.host, { index: 0, model: 'claude-sonnet-5-5', effort: 'medium' })
+  const t = rig('model: auto\n', () => () => new Promise<object>(() => {}))
+  await t.picks.firstPrompt(t.host, { text: 'Rework the scheduler' })
+  const p = t.picks.request(t.host, { index: 0, model: 'claude-sonnet-5-6', effort: 'medium' })
   await later()
   t.timeUp()
   expect(await p).toEqual({})
@@ -283,10 +282,10 @@ test('a subagent gets a model and an effort from its task, recorded once', async
   expect(t.notes).toEqual([['subagent', 'haiku/medium · search']]) // the floor lifts low
   expect(t.tallies).toEqual([['subagents', undefined], ['models', 'haiku']])
   // every request of that subagent runs at the picked level; others and models that do not take effort are left alone
-  expect(t.picks.subagentRequest('a1', 'claude-opus-5-5', 'high')).toBe('medium')
-  expect(t.picks.subagentRequest('a2', 'claude-opus-5-5', 'high')).toBeUndefined()
+  expect(t.picks.subagentRequest('a1', 'claude-opus-5-6', 'high')).toBe('medium')
+  expect(t.picks.subagentRequest('a2', 'claude-opus-5-6', 'high')).toBeUndefined()
   expect(t.picks.subagentRequest('a1', 'claude-fable-5-1', 'high')).toBeUndefined()
-  expect(t.picks.subagentRequest('a1', 'claude-opus-5-5', undefined)).toBeUndefined()
+  expect(t.picks.subagentRequest('a1', 'claude-opus-5-6', undefined)).toBeUndefined()
 })
 
 test('a subagent keeps the model the Agent call named, forks are not judged, off leaves spawns alone', async () => {
@@ -295,7 +294,7 @@ test('a subagent keeps the model the Agent call named, forks are not judged, off
   await later()
   await named.done
   expect(named.started).toEqual([undefined]) // the caller's model stands; the effort is still ours
-  expect(t.picks.subagentRequest('a1', 'claude-opus-5-5', 'high')).toBe('low')
+  expect(t.picks.subagentRequest('a1', 'claude-opus-5-6', 'high')).toBe('low')
 
   const fork = spawnWith(t, { eligible: false })
   await fork.done
@@ -314,7 +313,7 @@ test('a subagent is not held to the usage-limit cap (kept as it was), only to th
   const s = spawnWith(t)
   await later()
   await s.done
-  expect(t.picks.subagentRequest('a1', 'claude-opus-5-5', 'low')).toBe('high') // the ceiling, not medium
+  expect(t.picks.subagentRequest('a1', 'claude-opus-5-6', 'low')).toBe('high') // the ceiling, not medium
 })
 
 test('a slow subagent judge starts the helper unchanged', async () => {
@@ -325,7 +324,7 @@ test('a slow subagent judge starts the helper unchanged', async () => {
   await s.done
   expect(s.started).toEqual([undefined])
   expect(t.notes).toEqual([])
-  expect(t.picks.subagentRequest('a1', 'claude-opus-5-5', 'high')).toBeUndefined()
+  expect(t.picks.subagentRequest('a1', 'claude-opus-5-6', 'high')).toBeUndefined()
 })
 
 test('a finished subagent is forgotten; a running one is not', async () => {
@@ -334,11 +333,11 @@ test('a finished subagent is forgotten; a running one is not', async () => {
   await later()
   await s.done
   t.picks.prune([{ id: 'a1', status: 'running' }])
-  expect(t.picks.subagentRequest('a1', 'claude-opus-5-5', 'high')).toBe('low')
+  expect(t.picks.subagentRequest('a1', 'claude-opus-5-6', 'high')).toBe('low')
   t.picks.prune([])
-  expect(t.picks.subagentRequest('a1', 'claude-opus-5-5', 'high')).toBe('low') // not listed: unknown, kept
+  expect(t.picks.subagentRequest('a1', 'claude-opus-5-6', 'high')).toBe('low') // not listed: unknown, kept
   t.picks.prune([{ id: 'a1', status: 'completed' }])
-  expect(t.picks.subagentRequest('a1', 'claude-opus-5-5', 'high')).toBeUndefined()
+  expect(t.picks.subagentRequest('a1', 'claude-opus-5-6', 'high')).toBeUndefined()
 })
 
 test('the effort judge is shown how the last answer ended', async () => {
@@ -353,4 +352,25 @@ test('the effort judge is shown how the last answer ended', async () => {
   expect(t.asked[0]?.prompt).toContain('(none: first message)')
   expect(t.asked[1]?.prompt).toContain('x'.repeat(797) + 'END')
   expect(t.asked[1]?.prompt).not.toContain('x'.repeat(798) + 'END')
+})
+
+test('a switch of model moves the level by itself, so it is not the person changing effort', async () => {
+  const t = rig(AUTO, () => ({ effort: 'low', why: 'x' }))
+  const first = turn(t, 'Rename this variable everywhere')
+  await later()
+  await first
+  // Claude Code saves a level per model: Sonnet's own is high, Haiku 4.5 has none
+  const sonnet = turn(t, 'Now the planner', 'claude-sonnet-5-6', 'high')
+  await later()
+  expect(await sonnet).toEqual({ effort: 'low' })
+  await turn(t, 'Now the renderer', 'claude-haiku-4-5', undefined)
+  expect(t.view.isAuto).toBe(true)
+  expect(t.toasts).toEqual([])
+})
+
+test('a model the mod does not steer leaves nothing deciding', async () => {
+  const t = rig(AUTO, () => ({ effort: 'low', why: 'x' }))
+  expect(await turn(t, 'Rename this variable everywhere', 'claude-fable-5-2')).toEqual({})
+  expect(t.view).toMatchObject({ isJudging: false, level: 'medium' })
+  expect(t.notes).toEqual([])
 })

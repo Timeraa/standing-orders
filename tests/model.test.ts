@@ -27,8 +27,8 @@ test('a new chat picks its model once, from the first prompt', async ($: any, on
   expect(seen.models).toEqual(['opus', 'opus', 'claude-haiku-5-5'])
 })
 
-// /clear, then /model fable, then the first prompt: the chat starts on Fable, not on Haiku's pick.
-// The mod sees no /model event for it, so the model the new chat starts on is the evidence.
+// /clear, then Fable picked in the /model menu, then the first prompt: the chat starts on Fable, not on Haiku's pick.
+// The menu's pick raises no event the mod hears, so the model the new chat starts on is the evidence.
 test('a /clear then /model fable chat is not picked over', async ($: any, on: any) => {
   const memory: Record<string, unknown> = {}
   const t = engine(on, {

@@ -45,8 +45,8 @@ export type Host = {
   /** The effort atom: read it, and merge a patch into it (returns the new view). */
   view(): Promise<EffortView>
   show(patch: Partial<EffortView>): Promise<EffortView>
-  /** How full the context is (percent), null before it is known. */
-  contextPercent(): Promise<number | null>
+  /** Whether the chat already has an answer in it (a resumed one, or one a skill started). */
+  hasHistory(): Promise<boolean>
   /** The Activity feed. Must not throw. */
   note(kind: LogEntry['kind'], text: string): Promise<void>
   /** The session tally; `key` is the level or model (ignored for `subagents`). */
@@ -124,7 +124,8 @@ export function createPicks(orders: () => Orders) {
   let effortJob: Promise<{ effort: Effort; why: string } | null> | null = null
   let turnEffort: Effort | null = null
   // The session's own level as last seen, and the one we last set: a request that matches neither was changed by the person.
-  let lastBase: unknown
+  // Kept with its model: Claude Code saves a level per model, so a switch of model moves the level by itself.
+  let lastBase: { model: string; effort: unknown } | null = null
   let lastApplied: unknown
   // The person set effort themselves (/effort): auto stays off until they turn it on again, whatever the orders say.
   let isTakenOver = false
@@ -186,8 +187,8 @@ export function createPicks(orders: () => Orders) {
   async function pickModel(host: Host, base: string) {
     const job = modelJob
     modelJob = null
-    // The model the previous chat started on. A different one now means the person ran /model since
-    // (a /clear then /model): no event reliably says so, so the model itself is the evidence. Respect it.
+    // The model the previous chat started on. A different one now means the person switched since: a /model
+    // typed says so itself (modelChosen), one picked in the menu shows only here. Respect it.
     const last = await host.lastModel()
     if (last !== base) await host.setLastModel(base)
     if (!job || (last !== null && last !== base)) return
@@ -198,10 +199,34 @@ export function createPicks(orders: () => Orders) {
     await record.chatModel(host, picked.model, picked.why)
   }
 
+  // The person set effort themselves: auto stays off until they turn it on again.
+  async function takeOver(host: Host) {
+    const view = await host.view()
+    if (!view.isAuto) return view
+    turnEffort = null
+    effortJob = null
+    isTakenOver = true
+    record.effortTakenOver(host)
+    return host.show({ isAuto: false, isJudging: false, why: 'yours' })
+  }
+
   return {
-    /** A new chat (a session start, e.g. after /clear): its first prompt may pick the model again. */
+    /** A new chat (a session start, a /clear, a /resume): its first prompt may pick the model, and nothing of the last chat is left. */
     startChat() {
       isModelChecked = false
+      modelJob = null
+      chatModel = null
+      effortJob = null
+      turnEffort = null
+      lastAnswerTail = ''
+    },
+
+    /** The person typed `/effort <level>`. A level set in the menu shows at the next request instead. */
+    takeOver,
+
+    /** The person typed `/model <name>`: the chat is theirs, also when it is the model it had. */
+    modelChosen() {
+      isModelChecked = true
       modelJob = null
       chatModel = null
     },
@@ -219,12 +244,13 @@ export function createPicks(orders: () => Orders) {
 
     /**
      * The orders were (re)loaded or a pause changed: off turns auto off; on turns it back on,
-     * unless the person took effort over. (Off leaves this turn's level standing.)
+     * unless the person took effort over, which also outlives a /clear. (Off leaves this turn's level standing.)
      */
     async followOrders(host: Host) {
       const isAuto = orders().isEffortAuto
       const view = await host.view()
-      if (!isAuto && view.isAuto) await host.show({ isAuto: false })
+      if (isTakenOver && view.isAuto) await host.show({ isAuto: false, why: 'yours' })
+      else if (!isAuto && view.isAuto) await host.show({ isAuto: false })
       else if (isAuto && !view.isAuto && !isTakenOver) await host.show({ isAuto: true, why: 'auto' })
     },
 
@@ -238,12 +264,11 @@ export function createPicks(orders: () => Orders) {
      * no /model typed, Haiku starts picking the chat's model. Called for every prompt typed
      * before a turn; only the first does anything.
      */
-    async firstPrompt(host: Host, p: { text: string; isCommand: boolean }) {
+    async firstPrompt(host: Host, p: { text: string }) {
       if (isModelChecked) return
       isModelChecked = true
-      const pct = await host.contextPercent()
       const { isModelAuto, models } = orders()
-      if (isModelAuto && !p.isCommand && (pct === null || pct < 5) && !isFollowUp(p.text)) {
+      if (isModelAuto && !isFollowUp(p.text) && !(await host.hasHistory())) {
         modelJob = ask(
           host,
           {
@@ -289,16 +314,16 @@ export function createPicks(orders: () => Orders) {
       let view = await host.view()
       if (req.index === 0) {
         // The session's own level moved under us: the person changed it.
-        const moved = lastBase !== undefined && req.effort !== lastBase && req.effort !== lastApplied
-        lastBase = req.effort
-        if (moved && view.isAuto) {
-          turnEffort = null
+        const moved = lastBase?.model === req.model && req.effort !== lastBase.effort && req.effort !== lastApplied
+        lastBase = { model: req.model, effort: req.effort }
+        if (moved) view = await takeOver(host)
+        if (view.isAuto && !orders().effortFixed && takesEffort(model)) {
+          await pickEffort(host)
+        } else if (effortJob) {
+          // The judge was asked before the model was known; this one is not steered, so nothing waits for it.
           effortJob = null
-          isTakenOver = true
-          view = await host.show({ isAuto: false, isJudging: false, why: 'yours' })
-          record.effortTakenOver(host)
+          await host.show({ isJudging: false, why: 'left as is on this model' })
         }
-        if (view.isAuto && !orders().effortFixed && takesEffort(model)) await pickEffort(host)
       }
 
       const level = levelFor(model, view.isAuto)

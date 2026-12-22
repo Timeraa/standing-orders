@@ -35,6 +35,8 @@ export type Options = {
   now?: number
   /** Keep `$.state` in a plain map the test seeds with `set` (nothing redraws a pane from it). Off: the kit's own. */
   state?: boolean
+  /** Who wrote each row of the chat so far (`$.session.messages`). Left out: a chat with no history. */
+  rows?: () => readonly ('user' | 'assistant')[]
   /** Handlers that replace a default, or add one; they see `(ctx, event)`, like `on`'s. */
   handlers?: Record<string, Handler>
 }
@@ -60,6 +62,8 @@ export type Fake = {
   clock: Clock
   /** With `state: true`: put a value in the session's state. */
   set: (key: string, value: unknown) => void
+  /** What a `$.state` key holds, with `state: true`. */
+  get: (key: string) => any
 }
 
 /** The fake engine; registers every default handler on `on`, less what `handlers` replaces. */
@@ -70,17 +74,26 @@ export function engine(on: any, o: Options = {}): Fake {
     ...(o.repoOrders === undefined ? {} : { [REPO]: o.repoOrders }),
     ...o.files,
   }
+  const values: Record<string, unknown> = {}
   const t: Fake = {
     fs, written: [], systems: [], prompts: [], stored: [], filled: [], submitted: [], notified: [], efforts: [], models: [], clock,
     set: () => {
       throw new Error('engine(on, { state: true }) to seed state')
     },
+    get: key => values[key],
   }
   const text = (a: JudgeAnswer) => (typeof a === 'string' ? a : JSON.stringify(a))
 
   const handlers: Record<string, Handler> = {
     'command.register': () => ({ value: { command: 'orders' } }),
     'session.start': (_, e) => ({ cwd: e.cwd }),
+    // A /clear, /resume or /branch: `$.state` starts over, and no session.start follows (as Claude Code does it).
+    'classic.SessionStart': () => {
+      for (const k of Object.keys(values)) delete values[k]
+      return {}
+    },
+    'session.messages': () => ({ value: (o.rows?.() ?? []).map(role => ({ role, text: 'x', toolUses: [] })) }),
+    'command.run': () => ({ text: '' }),
     'env.get': () => ({ value: '/home/t' }),
     'fs.read': (_, e) => (e.path in fs ? { value: fs[e.path] } : { deny: 'missing' }),
     'fs.write': (_, e) => {
@@ -128,7 +141,6 @@ export function engine(on: any, o: Options = {}): Fake {
     'ui.open': () => ({ value: undefined }),
   }
   if (o.state) {
-    const values: Record<string, unknown> = {}
     handlers['state.get'] = (_, e) =>
       e.key in values ? { value: { value: values[e.key], version: 1 } } : { value: { value: undefined, version: 0 } }
     handlers['state.set'] = (_, e) => {
