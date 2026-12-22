@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.1
 - **Opus 5.6 and Sonnet 5.6** are what `opus` and `sonnet` now pick (nothing to change in your orders), and auto effort sets their level. Savings uses the list prices of 2026-12-22: Fable 5.2 at $8/$40, Sonnet cache reads at $0.10, and Haiku 5.5's five times higher price for a request over 100,000 prompt tokens. The first two reprice your whole history; the last counts from now on.
 - **`/clear`, `/resume` and `/branch` start a new chat** for the mod too. Claude Code tells it about them in another way than about a new session, and it did not listen: auto model picked for the first chat only, a session pause never ended, `effort: off` read as auto, and the Needs you list and the Savings history looked empty until the next start.
 - **A typed `/effort <level>` turns auto effort off at once**, also when it is the level auto had set, and stays yours after a `/clear`. A typed `/model <name>` ends the auto pick, also when it names the model the session already had.
