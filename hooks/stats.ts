@@ -44,11 +44,14 @@ export const CACHE_MIN = 3
 /** USD per million tokens; a cache write costs 1.25 × input. First-party list prices, not a plan's. */
 export const PRICES: Record<string, { in: number; out: number; read: number }> = {
   haiku: { in: 0.1, out: 0.5, read: 0.01 },
-  sonnet: { in: 2, out: 10, read: 0.2 },
+  // Haiku 5.5 charges a request over 100,000 prompt tokens (cached ones count) five times as much, all of it.
+  'haiku >100K': { in: 0.5, out: 2.5, read: 0.05 },
+  sonnet: { in: 2, out: 10, read: 0.1 },
   opus: { in: 4, out: 20, read: 0.2 },
-  fable: { in: 10, out: 50, read: 0.25 },
+  fable: { in: 8, out: 40, read: 0.2 },
 }
-export const PRICES_AS_OF = '2026-10-06'
+// ponytail: the newest model of each family (Haiku 5.5, Sonnet 5.6, Opus 5.6, Fable 5.2); an older one is priced as it.
+export const PRICES_AS_OF = '2026-12-22'
 
 /** "claude-sonnet-5-5" and "sonnet" are both "sonnet". */
 export const shortModel = (m: string) => /(haiku|sonnet|opus|fable)/i.exec(m)?.[1]?.toLowerCase() ?? (m || '?')
@@ -118,7 +121,9 @@ export function recordRun(l: Ledger, date: string, r: RunInput): Ledger {
   const t = tokOf(r.usage)
   const ranE = typeof r.ranEffort === 'string' ? r.ranEffort : null
   const wouldE = typeof r.wouldEffort === 'string' ? r.wouldEffort : null
-  let out = into(l, date, 'runs', `${r.who}|${ran}|${would}`, t)
+  // Priced per request, so a long Haiku one is told apart here: the totals no longer show it.
+  const priced = (m: string) => (m === 'haiku' && t.i + t.r + t.w > 100_000 ? 'haiku >100K' : m)
+  let out = into(l, date, 'runs', `${r.who}|${priced(ran)}|${priced(would)}`, t)
   out = into(out, date, 'levels', ranE ?? 'none', t)
   if (ranE && wouldE && ranE !== wouldE) out = into(out, date, 'effort', `${ran}|${ranE}|${wouldE}`, t)
   if (r.who === 'chat' && r.switched !== undefined) out = into(out, date, 'cache', `${ran}|${r.switched ? 'changed' : 'same'}`, t)

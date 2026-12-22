@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { EMPTY, dayKey, isHeld, merge, recordRun, recordSpent, shortModel, summarize, usd, tok, verdict } from '../hooks/stats'
+import { cost, EMPTY, dayKey, isHeld, merge, recordRun, recordSpent, shortModel, summarize, usd, tok, verdict } from '../hooks/stats'
 import { PANE, engine, settle, step, typed } from './support'
 
 const U = (i: number, o: number, r = 0, w = 0) => ({ input_tokens: i, output_tokens: o, cache_read_input_tokens: r, cache_creation_input_tokens: w })
@@ -9,18 +9,18 @@ const near = (a: number, b: number) => expect(Math.abs(a - b)).toBeLessThan(1e-6
 
 test('stats: a cheaper model saves the repriced tokens, the autopilot own calls are subtracted, effort stays a separate estimate', () => {
   let l = EMPTY
-  // a subagent ran on Haiku at low where the session would have used Sonnet at high: 1M in, 100K out
-  l = recordRun(l, TODAY, { who: 'agent', usage: { ...U(1_000_000, 100_000), model: 'claude-haiku-5-5' }, wouldModel: 'claude-sonnet-5-5', ranEffort: 'low', wouldEffort: 'high' })
+  // a subagent ran on Haiku at low where the session would have used Sonnet at high: 100K in, 100K out
+  l = recordRun(l, TODAY, { who: 'agent', usage: { ...U(100_000, 100_000), model: 'claude-haiku-5-5' }, wouldModel: 'claude-sonnet-5-6', ranEffort: 'low', wouldEffort: 'high' })
   // the chat ran on the model it would have anyway
-  l = recordRun(l, TODAY, { who: 'chat', usage: { ...U(1000, 500), model: 'claude-sonnet-5-5' }, wouldModel: 'claude-sonnet-5-5', ranEffort: 'high', wouldEffort: 'high' })
+  l = recordRun(l, TODAY, { who: 'chat', usage: { ...U(1000, 500), model: 'claude-sonnet-5-6' }, wouldModel: 'claude-sonnet-5-6', ranEffort: 'high', wouldEffort: 'high' })
   l = recordSpent(l, TODAY, 'verdict', U(100_000, 1000))
 
   const s = summarize(l, TODAY, 'day')
   const t = s.totals.day
   expect(t.requests).toBe(2)
-  near(t.saved.usd, 3 - 0.15) // sonnet (1M×$2 + 100K×$10) less haiku (1M×$0.10 + 100K×$0.50)
+  near(t.saved.usd, 1.2 - 0.06) // sonnet (100K×$2 + 100K×$10) less haiku (100K×$0.10 + 100K×$0.50)
   near(t.spent.usd, 0.0105)
-  near(t.net, 2.85 - 0.0105)
+  near(t.net, 1.14 - 0.0105)
   // effort: output 100K at low would have been 100K × 1/0.35 at high, priced at Haiku's output rate
   near(t.assumed.point, ((100_000 / 0.35) - 100_000) * 0.5 / 1e6)
   near(t.assumed.low, t.assumed.point * 0.5)
@@ -38,9 +38,24 @@ test('stats: a cheaper model saves the repriced tokens, the autopilot own calls 
   expect(summarize(recordSpent(EMPTY, TODAY, 'effort', U(1_000_000, 0)), TODAY, 'day').totals.day.proof).toBe('costing')
 })
 
+// The list prices of 2026-12-22, so a wrong row in the table shows here.
+test('stats: a million tokens of each kind cost the list price; a Haiku request over 100,000 prompt tokens costs five times as much', () => {
+  const T = { n: 1, i: 1e6, o: 1e6, r: 1e6, w: 1e6 }
+  near(cost('haiku', T)!, 0.1 + 0.5 + 0.01 + 0.125)
+  near(cost('sonnet', T)!, 2 + 10 + 0.1 + 2.5)
+  near(cost('opus', T)!, 4 + 20 + 0.2 + 5)
+  near(cost('fable', T)!, 8 + 40 + 0.2 + 10)
+
+  // cached tokens count towards the 100,000
+  const haiku = (read: number) => recordRun(EMPTY, TODAY, { who: 'agent', usage: { ...U(1000, 1000), cache_read_input_tokens: read, model: 'claude-haiku-5-5' }, wouldModel: 'claude-sonnet-5-6' })
+  const saved = (read: number) => summarize(haiku(read), TODAY, 'day').totals.day.saved.usd
+  near(saved(99_000), (1000 * 1.9 + 1000 * 9.5 + 99_000 * 0.09) / 1e6)
+  near(saved(99_001), (1000 * 1.5 + 1000 * 7.5 + 99_001 * 0.05) / 1e6)
+})
+
 test('stats: a dearer pick and a costly judge read as a cost, and the verdict says so', () => {
   let l = EMPTY
-  l = recordRun(l, TODAY, { who: 'chat', usage: { ...U(100_000, 10_000), model: 'claude-opus-5-5' }, wouldModel: 'claude-sonnet-5-5' })
+  l = recordRun(l, TODAY, { who: 'chat', usage: { ...U(100_000, 10_000), model: 'claude-opus-5-6' }, wouldModel: 'claude-sonnet-5-6' })
   l = recordSpent(l, TODAY, 'effort', U(5000, 50))
   const t = summarize(l, TODAY, 'day').totals.day
   expect(t.saved.usd).toBeLessThan(0)
@@ -65,7 +80,7 @@ test('stats: periods, pruning, unpriced models and the words', () => {
   expect(Object.keys(m.days).sort()).toEqual(['2026-10-01', '2026-11-03', '2026-11-08'])
   near(summarize(m, TODAY, 'all').totals.all.spent.usd, 1.4)
   // a model without a price is counted apart and left out of the dollars
-  const u = summarize(recordRun(EMPTY, TODAY, { who: 'chat', usage: { ...U(10, 10), model: 'mystery-1' }, wouldModel: 'claude-sonnet-5-5' }), TODAY, 'day').totals.day
+  const u = summarize(recordRun(EMPTY, TODAY, { who: 'chat', usage: { ...U(10, 10), model: 'mystery-1' }, wouldModel: 'claude-sonnet-5-6' }), TODAY, 'day').totals.day
   expect(u.unpriced).toBe(1)
   expect(u.saved.usd).toBe(0)
   expect(shortModel('claude-fable-5-1')).toBe('fable')
@@ -98,7 +113,7 @@ test('stats: the chat, a subagent and the Haiku calls are recorded, saved under 
     },
   })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await typed($, 'Rename a variable', 't1', 'claude-sonnet-5-5', 'high')
+  await typed($, 'Rename a variable', 't1', 'claude-sonnet-5-6', 'high')
   await $.agent.spawn({ prompt: 'grep for foo', description: 'find foo', subagentType: 'Explore' } as never)
   await step($, 't1', 'claude-haiku-5-5', { agentId: 'a1', effort: 'high' })
   await settle()
@@ -161,7 +176,7 @@ test('stats: session start merges every saved slice, folds the old ones into the
 })
 
 test('stats: when only the effort estimate is positive, the verdict leads with it and says what is measured', () => {
-  let l = recordRun(EMPTY, TODAY, { who: 'chat', usage: { ...U(1000, 100_000), model: 'claude-sonnet-5-5' }, wouldModel: 'claude-sonnet-5-5', ranEffort: 'low', wouldEffort: 'high' })
+  let l = recordRun(EMPTY, TODAY, { who: 'chat', usage: { ...U(1000, 100_000), model: 'claude-sonnet-5-6' }, wouldModel: 'claude-sonnet-5-6', ranEffort: 'low', wouldEffort: 'high' })
   l = recordSpent(l, TODAY, 'effort', U(1000, 50))
   const v = verdict(summarize(l, TODAY, 'day').totals.day)
   expect(v).toContain('Not proven')
@@ -171,7 +186,7 @@ test('stats: when only the effort estimate is positive, the verdict leads with i
 
 // The proof: random audit turns at your own effort against the autopilot's, compared with a 95% range.
 const audited = (l: any, arm: 'auto' | 'held', outs: number[]) =>
-  outs.reduce((acc, o) => recordRun(acc, TODAY, { who: 'chat', usage: { ...U(1000, o), model: 'claude-sonnet-5-5' }, wouldModel: 'claude-sonnet-5-5', ranEffort: arm === 'auto' ? 'low' : 'high', wouldEffort: 'high', arm }), l)
+  outs.reduce((acc, o) => recordRun(acc, TODAY, { who: 'chat', usage: { ...U(1000, o), model: 'claude-sonnet-5-6' }, wouldModel: 'claude-sonnet-5-6', ranEffort: arm === 'auto' ? 'low' : 'high', wouldEffort: 'high', arm }), l)
 const spread = (mean: number, n: number) => Array.from({ length: n }, (_, i) => mean + (i % 2 ? 100 : -100))
 
 test('stats: the audit proves a saving when the whole range is above zero, and says unproven when it is not', () => {
@@ -195,7 +210,7 @@ test('stats: the audit proves a saving when the whole range is above zero, and s
 
 test('stats: a cache rebuild after an effort change is measured as a cost, and only with enough requests', () => {
   const warm = (l: any, switched: boolean, n: number, w: number) =>
-    Array.from({ length: n }).reduce((acc: any) => recordRun(acc, TODAY, { who: 'chat', usage: { ...U(1000, 500, 100_000 - w, w), model: 'claude-sonnet-5-5' }, wouldModel: 'claude-sonnet-5-5', switched }), l)
+    Array.from({ length: n }).reduce((acc: any) => recordRun(acc, TODAY, { who: 'chat', usage: { ...U(1000, 500, 100_000 - w, w), model: 'claude-sonnet-5-6' }, wouldModel: 'claude-sonnet-5-6', switched }), l)
   // after a change each request wrote 50K tokens to the cache; after none, 1K
   const busted = summarize(warm(warm(EMPTY, true, 3, 50_000), false, 3, 1000), TODAY, 'day').totals.day
   expect(busted.cache.enough).toBe(true)
@@ -227,8 +242,8 @@ test('stats: with the audit on, a random share of turns runs at your own effort 
   const held = ids.find(isHeld)!
   const auto = ids.find(id => !isHeld(id))!
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await typed($, 'Rename a variable', held, 'claude-sonnet-5-5', 'high')
-  await typed($, 'Rename another variable', auto, 'claude-sonnet-5-5', 'high')
+  await typed($, 'Rename a variable', held, 'claude-sonnet-5-6', 'high')
+  await typed($, 'Rename another variable', auto, 'claude-sonnet-5-6', 'high')
   await settle()
   expect(efforts).toEqual(['high', 'low']) // held kept the session's own, auto got the pick
   const saved = (t.stored as any[]).filter(v => v?.ledger).at(-1)

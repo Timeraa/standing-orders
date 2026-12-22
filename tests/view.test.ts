@@ -254,7 +254,7 @@ test('the pane: the activity feed keeps the newest eight and tallies the session
   expect(v.activity.tally).toBeNull()
   const counts = (c: Partial<PaneSnapshot['counts']>) => pane({ counts: { effort: {}, models: {}, subagents: 0, ...c } }).activity.tally
   expect(counts({ effort: { high: 2, low: 1 } })).toBe('picked this session: effort high ×2 low ×1')
-  expect(counts({ effort: { high: 2 }, models: { opus: 1 }, subagents: 1 })).toBe('picked this session: effort high ×2 · new chats opus ×1 · subagents ×1')
+  expect(counts({ effort: { high: 2 }, models: { opus: 1 }, subagents: 1 })).toBe('picked this session: effort high ×2 · models opus ×1 · subagents ×1')
   expect(counts({ subagents: 3 })).toBe('picked this session: subagents ×3')
 })
 

@@ -353,7 +353,7 @@ export function paneView(s: PaneSnapshot, o: { columns?: number; fx: boolean; no
       tally: hasTally
         ? `picked this session: ${[
             ...(Object.keys(tl.effort).length > 0 ? [`effort${Object.entries(tl.effort).map(([k, n]) => ` ${k} ×${n}`).join('')}`] : []),
-            ...(Object.keys(tl.models).length > 0 ? [`new chats${Object.entries(tl.models).map(([k, n]) => ` ${k} ×${n}`).join('')}`] : []),
+            ...(Object.keys(tl.models).length > 0 ? [`models${Object.entries(tl.models).map(([k, n]) => ` ${k} ×${n}`).join('')}`] : []),
             ...(tl.subagents > 0 ? [`subagents ×${tl.subagents}`] : []),
           ].join(' · ')}`
         : null,
