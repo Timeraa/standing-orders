@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { capEffort, isFollowUp, takesEffort } from '../hooks/judges'
+import { asked, capEffort, isFollowUp, takesEffort } from '../hooks/judges'
 import { parseOrders } from '../hooks/orders'
 import { PANE, engine, typed } from './support'
 
@@ -52,6 +52,8 @@ test('the pure helpers', () => {
   expect(isFollowUp('Q1: C')).toBe(true)
   expect(isFollowUp('go ahead and also port the planner to C++')).toBe(false)
   expect(takesEffort('claude-opus-5-5')).toBe(true)
+  expect(takesEffort('claude-opus-5-6')).toBe(true)
+  expect(takesEffort('claude-sonnet-5-6')).toBe(true)
   expect(takesEffort('claude-sonnet-5-5[1m]')).toBe(true)
   expect(takesEffort('claude-fable-5-1')).toBe(false)
   expect(takesEffort('opus')).toBe(true)
@@ -59,6 +61,7 @@ test('the pure helpers', () => {
   expect(takesEffort('us.anthropic.claude-sonnet-5-7-v1:0')).toBe(true)
   expect(takesEffort('claude-sonnet-4-5')).toBe(false)
   expect(takesEffort('claude-sonnet-4-20250514')).toBe(false)
+  expect(takesEffort('claude-3-5-sonnet-20241022')).toBe(false)
   expect(takesEffort('haiku')).toBe(false)
   expect(capEffort('xhigh', 'medium')).toBe('medium')
   expect(capEffort('low', 'medium')).toBe('low')
@@ -88,4 +91,10 @@ test('a repo file cannot raise what the person set', () => {
   const off = parseOrders('effort: high', 'effort: off')
   expect(off.isEffortAuto).toBe(false)
   expect(off.effortFixed).toBe(null)
+})
+
+test('a question is held against the always-ask words whole, also with a version or a file name in it', () => {
+  const said = asked('Tests pass. Want me to deploy v2.1 now?\n\nThe build log is in dist.')
+  expect(said).toContain('Want me to deploy v2.1 now?')
+  expect(said).not.toContain('Tests pass')
 })

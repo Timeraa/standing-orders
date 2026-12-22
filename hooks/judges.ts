@@ -124,7 +124,8 @@ export function parseEffort(text: string): { effort: Effort; why: string } | nul
 export function asked(tail: string) {
   const paragraphs = tail.trim().split(/\n\s*\n/)
   const last = (paragraphs[paragraphs.length - 1] ?? '').slice(-600)
-  return `${(tail.match(/[^.?!\n]*\?/g) ?? []).join(' ')} ${last}`
+  // A sentence ends at a mark with a space after it, so "deploy v2.1 now?" stays whole.
+  return `${(tail.match(/(?:[^.?!\n]|[.?!](?!\s))*\?/g) ?? []).join(' ')} ${last}`
 }
 
 // Effort per message rewrites most of the prompt cache on other models, so the
@@ -134,7 +135,7 @@ export function asked(tail: string) {
 // drops it costs a cache rewrite on each effort change until it is listed here.
 export function takesEffort(model: string) {
   if (/^(opus|sonnet)(\[1m\])?$/i.test(model)) return true
-  const m = /(opus|sonnet)-(\d+)(?:-(\d{1,2}))?(?!\d)/i.exec(model)
+  const m = /(opus|sonnet)-(\d{1,2})(?:-(\d{1,2}))?(?!\d)/i.exec(model)
   return !!m && Number(m[2]) * 100 + Number(m[3] ?? 0) >= 505
 }
 

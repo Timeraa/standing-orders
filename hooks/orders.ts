@@ -79,13 +79,13 @@ export function parseBand(raw: string | undefined): BandItem[] {
 
 // A setting's every line, in order: the global file's first, the repo's after.
 const settings = (text: string, key: string) =>
-  [...text.matchAll(new RegExp(`^${key}:\\s*(.*)$`, 'gim'))].map(m => (m[1] ?? '').trim())
+  [...text.matchAll(new RegExp(`^${key}:[ \\t]*(.*)$`, 'gim'))].map(m => (m[1] ?? '').trim())
 // The repo's line wins over the global one.
 const setting = (text: string, key: string) => settings(text, key).at(-1)
 
-const num = (raw: string | undefined, fallback: number) => {
+const num = (raw: string | undefined, fallback: number, isZeroOk = false) => {
   const n = Number(raw)
-  return raw !== undefined && Number.isFinite(n) && n > 0 ? n : fallback
+  return raw && Number.isFinite(n) && (n > 0 || (isZeroOk && n === 0)) ? n : fallback
 }
 
 export function parseModels(raw: string | undefined): ModelName[] {
@@ -128,15 +128,16 @@ export function parseOrders(global: string, repo = ''): Orders {
         .filter(Boolean),
     ),
   ]
-  const escaped = terms.map(t =>
-    t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+'),
+  // A whole word: \b only on a side that is a letter or digit, or `.env` and `--force` would never match.
+  const words = terms.map(
+    t => `${/^\w/.test(t) ? '\\b' : ''}${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')}${/\w$/.test(t) ? '\\b' : ''}`,
   )
 
   return {
     text,
     terms,
-    rail: escaped.length ? new RegExp(`\\b(${escaped.join('|')})\\b`, 'i') : null,
-    maxAuto: Math.min(num(setting(global, 'max-auto'), 8), num(setting(repo, 'max-auto'), Infinity)),
+    rail: words.length ? new RegExp(words.join('|'), 'i') : null,
+    maxAuto: Math.min(num(setting(global, 'max-auto'), 8, true), num(setting(repo, 'max-auto'), Infinity, true)),
     isEffortAuto: !repoEffortOff && (setting(global, 'effort') ?? 'auto').toLowerCase() !== 'off',
     effortFixed: repoEffortOff ? null : level(setting(global, 'effort')),
     effortMin: level(setting(global, 'effort-min')) ?? 'low',

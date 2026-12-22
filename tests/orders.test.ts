@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { DEFAULT_ORDERS, createOrders, type FileStore } from '../hooks/orders'
+import { DEFAULT_ORDERS, createOrders, parseOrders, type FileStore } from '../hooks/orders'
 import { GLOBAL, REPO } from './support'
 
 // The module is held through its interface only, over a map standing in for the file system.
@@ -204,4 +204,23 @@ test('before anything loads, the default orders stand and the always-ask rail is
   expect(orders.get().rail?.test('please deploy to prod')).toBe(true)
   expect(orders.get().maxAuto).toBe(8)
   expect(orders.hasRepo()).toBe(false)
+})
+
+test('an empty setting is empty: it does not take the next line', () => {
+  const o = parseOrders('always-ask: \nmax-auto: 3\n')
+  expect(o.terms).toEqual([])
+  expect(o.rail).toBe(null)
+  expect(o.maxAuto).toBe(3)
+})
+
+test('max-auto: 0 means never, in either file; an empty or odd one is the default', () => {
+  expect(parseOrders('max-auto: 0\n').maxAuto).toBe(0)
+  expect(parseOrders('max-auto: 5\n', 'max-auto: 0\n').maxAuto).toBe(0)
+  expect(['max-auto:\n', 'max-auto: -1\n', 'max-auto: lots\n'].map(t => parseOrders(t).maxAuto)).toEqual([8, 8, 8])
+})
+
+test('always-ask words match whole words, also those that start or end with a sign or an umlaut', () => {
+  const { rail } = parseOrders('always-ask: .env, --force, überweisen, prod, merge to main\n')
+  for (const hit of ['Commit the .env file?', 'git push --force now?', 'Soll ich es überweisen?', 'Push to prod?', 'Merge  to main?']) expect(rail?.test(hit)).toBe(true)
+  for (const miss of ['A new product page?', 'Read the environment?', 'Force it?']) expect(rail?.test(miss)).toBe(false)
 })
